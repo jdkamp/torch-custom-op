@@ -60,6 +60,39 @@ The runtime was improved by the following measures:
 - Two-stage reduction for `grad_weight`: the backward launches as many blocks as fit on the GPU at once. Each block sums many rows in registers and writes one row of partial sums, which are then summed into the final gradient.
 - Vectorized memory access: each thread loads and stores 16 bytes at a time instead of one element. This made float16 faster and left the float32 forward unchanged, since it was already at the bandwidth limit.
 
+### Bandwidth sweep
+
+Same total size (8192 × 4096 elements), different row lengths `n`, NVIDIA T4.
+Reproduce with `python bench/sweep.py`. Bandwidth counts the bytes the op must move:
+the forward reads `x` and writes `y`, the backward reads `g` and `x` and writes `grad_x`.
+The T4's peak bandwidth is 320 GB/s.
+
+**float32**
+
+| `n` | Forward | Backward | Forward + backward | `torch.compile` F+B |
+|---|---|---|---|---|
+| 512   | 233 GB/s | 238 GB/s | 2.84 ms | 2.87 ms |
+| 1024  | 233 GB/s | 240 GB/s | 2.83 ms | 2.86 ms |
+| 2048  | 234 GB/s | 241 GB/s | 2.81 ms | 2.84 ms |
+| 4096  | 236 GB/s | 242 GB/s | 2.80 ms | 2.86 ms |
+| 8192  | 241 GB/s | 243 GB/s | 2.77 ms | 4.55 ms |
+| 16384 | 151 GB/s |  89 GB/s | 6.29 ms | 4.39 ms |
+
+**float16**
+
+| `n` | Forward | Backward | Forward + backward | `torch.compile` F+B |
+|---|---|---|---|---|
+| 512   | 243 GB/s | 220 GB/s | 1.42 ms | 1.44 ms |
+| 1024  | 242 GB/s | 227 GB/s | 1.40 ms | 1.44 ms |
+| 2048  | 243 GB/s | 234 GB/s | 1.39 ms | 1.41 ms |
+| 4096  | 249 GB/s | 239 GB/s | 1.37 ms | 1.44 ms |
+| 8192  | 249 GB/s | 236 GB/s | 1.38 ms | 2.02 ms |
+| 16384 | 111 GB/s |  62 GB/s | 4.44 ms | 2.03 ms |
+
+- Up to `n = 8192`, forward and backward reach about 75% of peak bandwidth, the same as `x.clone()`.
+- At `n = 8192`, `torch.compile` slows down in forward + backward, and the op is about 1.5× faster.
+- At `n = 16384`, the fallback kernels run and `torch.compile` is 1.4× (float32) to 2.2× (float16) faster. The numbers match the extra memory traffic: the fallback forward reads `x` twice (3 instead of 2 passes, 64% of `x.clone()`), and the fallback backward writes and then re-reads a `grad_weight` buffer as large as the input (about 8 instead of 3 passes, 37% of the cached kernel's bandwidth in float32).
+
 ## Tests
 
 ```bash
