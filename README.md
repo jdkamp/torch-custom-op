@@ -101,3 +101,7 @@ python -m pytest tests
 ```
 
 `tests/test_cuda.py` is skipped without a CUDA environment.
+
+## RMSNorm in MLIR
+
+The same forward pass written as `linalg.generic` ops and lowered to CPU code with MLIR/LLVM, with and without row fusion via the transform dialect. See [compiler/mlir/README.md](compiler/mlir/README.md).
