@@ -8,7 +8,7 @@ The same RMSNorm forward as the custom op, but written as MLIR and compiled to C
 |---|---|
 | `rmsnorm.mlir` | RMSNorm as two `linalg.generic` ops: a per-row sum of squares (reduction) and an elementwise normalize. |
 | `fuse.mlir` | Transform dialect script: tiles `normalize` into one row per iteration, pulls `sumsq` (and its `linalg.fill`) into that loop, splits the row sum into 32 partial sums and vectorizes them. Finds the ops by their `rms.part` tag. |
-| `lower.sh` | Lowers `rmsnorm.mlir` stage by stage and keeps every intermediate file in `out/` (or `out/fused/` with `--fuse`). |
+| `lower.sh` | Lowers an input file stage by stage and keeps every intermediate file in `out/` (or `out/fused/` with `--fuse`). The input is either `rmsnorm.mlir` or a file with `rms.norm` from `../rms-dialect`, which is first lowered with `rms-opt`. |
 | `check.py` | Loads the shared library with ctypes, calls `_mlir_ciface_rmsnorm` and compares the result with `torch.ops.rmsnorm.rmsnorm`. |
 | `bench_cpu.py` | Single-thread CPU benchmark of both MLIR variants against `x.clone()`, the custom op and `F.rms_norm`. |
 
@@ -17,12 +17,32 @@ The same RMSNorm forward as the custom op, but written as MLIR and compiled to C
 Needs `mlir-opt` and `mlir-translate` on `PATH`, plus LLVM's `opt` and `clang`. Run the Python scripts from the project venv, with the `rmsnorm` package installed.
 
 ```bash
-./lower.sh                                  # plain lowering, out/
-./lower.sh --fuse                           # tiled and fused, out/fused/
+./lower.sh rmsnorm.mlir                     # plain lowering, out/
+./lower.sh --fuse rmsnorm.mlir              # tiled and fused, out/fused/
+./lower.sh --fuse ../rms-dialect/test/norm.mlir   # from rms.norm
 python check.py out/librmsnorm.dylib
 python check.py out/fused/librmsnorm.dylib
 python bench_cpu.py
 ```
+
+## Custom dialect: rms.norm
+
+`../rms-dialect` is a small MLIR dialect with one op, `rms.norm`, and a pass `--rms-to-linalg` that lowers it to the two tagged generics from `rmsnorm.mlir`. `lower.sh` runs this pass first when the input contains `rms.norm`.
+
+```mlir
+%y = rms.norm %x, %w {eps = 1.0e-6 : f32} : tensor<8192x4096xf32>, tensor<4096xf32> -> tensor<8192x4096xf32>
+```
+
+Build and test (needs `lit` from `pip install lit`):
+
+```bash
+cd ../rms-dialect
+cmake -G Ninja -B build -DMLIR_DIR=$(brew --prefix llvm)/lib/cmake/mlir
+ninja -C build
+ninja -C build check-rms
+```
+
+Only static shapes for now.
 
 ## Lowering stages
 

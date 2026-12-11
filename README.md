@@ -104,4 +104,4 @@ python -m pytest tests
 
 ## RMSNorm in MLIR
 
-The same forward pass written as `linalg.generic` ops and lowered to CPU code with MLIR/LLVM, with and without row fusion via the transform dialect. See [compiler/mlir/README.md](compiler/mlir/README.md).
+The same forward pass written as `linalg.generic` ops and lowered to CPU code with MLIR/LLVM, with and without row fusion via the transform dialect, plus a small custom dialect with an `rms.norm` op. See [compiler/mlir/README.md](compiler/mlir/README.md).

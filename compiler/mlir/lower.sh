@@ -1,22 +1,48 @@
 #!/bin/bash
-# Lower rmsnorm.mlir stage by stage and keep every intermediate result.
-#   ./lower.sh          plain lowering, results in out/
-#   ./lower.sh --fuse   apply fuse.mlir first (tile rows + fuse), results in out/fused/
+# Lower an RMSNorm stage by stage and keep every intermediate result.
+#   ./lower.sh [--fuse] input.mlir
+#   --fuse       apply fuse.mlir first (tile rows + fuse), results in out/fused/
+#                instead of out/
+#   input.mlir   either the two tagged linalg.generic ops (rmsnorm.mlir), or
+#                rms.norm from ../rms-dialect (lowered first with rms-opt)
 set -e
+
+fuse=0
+input=
+for arg in "$@"; do
+    case "$arg" in
+        --fuse) fuse=1 ;;
+        # Make the path absolute, because the script changes directory below.
+        *) input="$(cd "$(dirname "$arg")" && pwd)/$(basename "$arg")" ;;
+    esac
+done
+if [[ -z $input ]]; then
+    echo "usage: $0 [--fuse] input.mlir" >&2
+    exit 1
+fi
 cd "$(dirname "$0")"
 
-input=rmsnorm.mlir
 dir=out
-if [[ "$1" == "--fuse" ]]; then
+if [[ $fuse == 1 ]]; then
     dir=out/fused
-    mkdir -p "$dir"
+fi
+mkdir -p "$dir"
+
+# Our own dialect: rms.norm becomes the two tagged linalg.generic ops (see
+# ../rms-dialect). Skipped if the input is already in linalg, like rmsnorm.mlir.
+RMS_OPT=${RMS_OPT:-../rms-dialect/build/rms-opt/rms-opt}
+if grep -q "rms\.norm" "$input"; then
+    "$RMS_OPT" "$input" --rms-to-linalg -o "$dir/00_linalg.mlir"
+    input="$dir/00_linalg.mlir"
+fi
+
+if [[ $fuse == 1 ]]; then
     # Tile into rows and pull sumsq into the row loop (see fuse.mlir).
-    mlir-opt rmsnorm.mlir \
+    mlir-opt "$input" \
         --transform-preload-library="transform-library-paths=fuse.mlir" \
         --transform-interpreter --canonicalize -o "$dir/00_fused.mlir"
     input="$dir/00_fused.mlir"
 fi
-mkdir -p "$dir"
 
 # Tensors become buffers (memref). Function arguments become plain contiguous
 # row-major arrays (identity layout), so element (i, j) sits at i * N + j and
