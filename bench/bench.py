@@ -1,9 +1,20 @@
 """Forward and backward benchmark for the rmsnorm custom op."""
+import sys
+from pathlib import Path
+
 import torch
 import torch.nn.functional as F
 import torch.utils.benchmark as benchmark
 
 import rmsnorm  # noqa: F401
+
+# The same forward op compiled with MLIR (compiler/mlir/torch_op.py), CPU only.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "compiler" / "mlir"))
+try:
+    import torch_op
+    HAS_MLIR = True
+except ImportError:
+    HAS_MLIR = False
 
 EPS = 1e-6
 
@@ -30,6 +41,11 @@ def bench_forward(device, rows, n, dtype):
         "F.rms_norm": lambda: F.rms_norm(x, (n,), w, EPS),
         "torch.compile(naive)": lambda: compiled_naive(x, w),
     }
+    # Forward only; the warm-up call in measure() compiles it. "not fused"
+    # skips fuse.mlir and shows what tiling, fusion and partial sums bring.
+    if device == "cpu" and HAS_MLIR:
+        variants["mlir op"] = lambda: torch.ops.mlir.rmsnorm(x, w, EPS)
+        variants["mlir op, not fused"] = lambda: torch_op.run(x, w, EPS, fuse=False)
 
     print("forward")
     for label, fn in variants.items():

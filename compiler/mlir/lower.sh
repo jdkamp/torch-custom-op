@@ -1,23 +1,27 @@
 #!/bin/bash
 # Lower an RMSNorm stage by stage and keep every intermediate result.
-#   ./lower.sh [--fuse] input.mlir
+#   ./lower.sh [--fuse] [--out DIR] input.mlir
 #   --fuse       apply fuse.mlir first (tile rows + fuse), results in out/fused/
 #                instead of out/
-#   input.mlir   either the two tagged linalg.generic ops (rmsnorm.mlir), or
-#                rms.norm from ../rms-dialect (lowered first with rms-opt)
+#   --out DIR    write all results to DIR instead
+#   input.mlir   a function with rms.norm from ../rms-dialect, such as
+#                ../rms-dialect/test/norm.mlir (lowered first with rms-opt)
 set -e
 
 fuse=0
 input=
-for arg in "$@"; do
-    case "$arg" in
+out=
+while [[ $# -gt 0 ]]; do
+    case "$1" in
         --fuse) fuse=1 ;;
-        # Make the path absolute, because the script changes directory below.
-        *) input="$(cd "$(dirname "$arg")" && pwd)/$(basename "$arg")" ;;
+        # Absolute paths, because the script changes directory below.
+        --out) out="$(mkdir -p "$2" && cd "$2" && pwd)"; shift ;;
+        *) input="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")" ;;
     esac
+    shift
 done
 if [[ -z $input ]]; then
-    echo "usage: $0 [--fuse] input.mlir" >&2
+    echo "usage: $0 [--fuse] [--out DIR] input.mlir" >&2
     exit 1
 fi
 cd "$(dirname "$0")"
@@ -26,10 +30,14 @@ dir=out
 if [[ $fuse == 1 ]]; then
     dir=out/fused
 fi
+if [[ -n $out ]]; then
+    dir=$out
+fi
 mkdir -p "$dir"
 
-# Our own dialect: rms.norm becomes the two tagged linalg.generic ops (see
-# ../rms-dialect). Skipped if the input is already in linalg, like rmsnorm.mlir.
+# Our own dialect: rms.norm becomes two linalg.generic ops, a per-row sum of
+# squares and an elementwise normalize, tagged with rms.part for fuse.mlir (see
+# ../rms-dialect). Skipped if the input is already in linalg.
 RMS_OPT=${RMS_OPT:-../rms-dialect/build/rms-opt/rms-opt}
 if grep -q "rms\.norm" "$input"; then
     "$RMS_OPT" "$input" --rms-to-linalg -o "$dir/00_linalg.mlir"
@@ -46,12 +54,18 @@ fi
 
 # Tensors become buffers (memref). Function arguments become plain contiguous
 # row-major arrays (identity layout), so element (i, j) sits at i * N + j and
-# the caller must pass contiguous data. Small buffers,
+# the caller must pass contiguous data. A tensor.empty whose result ends up in a
+# destination argument (bufferization.materialize_in_destination, used by
+# torch_op.py) is replaced by that argument, so the result is written there
+# directly instead of into a new buffer that is copied. Small buffers,
 # like the per-row sum, go on the stack (alloca) instead of the heap (malloc),
-# so LLVM can later keep them in registers.
+# so LLVM can later keep them in registers. Buffers that stay on the heap are
+# freed at the end of the function; bufferization alone never frees them.
 mlir-opt "$input" \
+    --eliminate-empty-tensors \
     --one-shot-bufferize="bufferize-function-boundaries function-boundary-type-conversion=identity-layout-map" \
-    --promote-buffers-to-stack -o "$dir/01_bufferized.mlir"
+    --promote-buffers-to-stack \
+    --buffer-deallocation-pipeline -o "$dir/01_bufferized.mlir"
 
 # linalg.generic and scf.forall become nested scf.for loops. The combine of the
 # partial sums (vector.multi_reduction) becomes a horizontal add over one vector.

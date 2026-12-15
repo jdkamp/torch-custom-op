@@ -1,6 +1,6 @@
 """Run the MLIR-compiled rmsnorm and compare it with torch.ops.rmsnorm.rmsnorm.
 
-Usage: python check.py out/librmsnorm.dylib
+Usage: python check.py out/librmsnorm.dylib   (after ./lower.sh ../rms-dialect/test/norm.mlir)
 """
 import ctypes
 import sys
@@ -10,8 +10,8 @@ import torch
 
 import rmsnorm  # noqa: F401
 
-ROWS, N = 8192, 4096  # must match the tensor shapes in rmsnorm.mlir
-EPS = 1e-6      # must match %eps in rmsnorm.mlir
+ROWS, N = 8192, 4096  # must match the tensor shapes in norm.mlir
+EPS = 1e-6      # must match eps in norm.mlir
 
 
 def memref_descriptor(rank):

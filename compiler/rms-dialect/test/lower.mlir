@@ -1,7 +1,7 @@
 // RUN: rms-opt %s --split-input-file --rms-to-linalg | FileCheck %s
 
 // rms.norm on a 2-D tensor becomes a fill, a row-wise sum of squares and an
-// elementwise normalize, with the same maps as compiler/mlir/rmsnorm.mlir.
+// elementwise normalize, tagged with rms.part for compiler/mlir/fuse.mlir.
 
 // CHECK-DAG: #[[ID:.+]] = affine_map<(d0, d1) -> (d0, d1)>
 // CHECK-DAG: #[[ROW:.+]] = affine_map<(d0, d1) -> (d0)>

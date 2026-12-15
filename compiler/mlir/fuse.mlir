@@ -1,6 +1,6 @@
 module attributes {transform.with_named_sequence} {
   transform.named_sequence @__transform_main(%root: !transform.any_op {transform.readonly}) {
-    // 1. Find the operations in rmsnorm.mlir.
+    // 1. Find the operations that rms-opt --rms-to-linalg created.
     %sumsq = transform.structured.match ops{["linalg.generic"]}
         attributes {rms.part = "sumsq"} in %root
         : (!transform.any_op) -> !transform.any_op

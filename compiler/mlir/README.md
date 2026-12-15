@@ -6,28 +6,34 @@ The same RMSNorm forward as the custom op, but written as MLIR and compiled to C
 
 | File | Purpose |
 |---|---|
-| `rmsnorm.mlir` | RMSNorm as two `linalg.generic` ops: a per-row sum of squares (reduction) and an elementwise normalize. |
+| `../rms-dialect/` | A small MLIR dialect with the op `rms.norm` and a pass that lowers it to two `linalg.generic` ops: a per-row sum of squares (reduction) and an elementwise normalize, tagged with `rms.part`. |
 | `fuse.mlir` | Transform dialect script: tiles `normalize` into one row per iteration, pulls `sumsq` (and its `linalg.fill`) into that loop, splits the row sum into 32 partial sums and vectorizes them. Finds the ops by their `rms.part` tag. |
-| `lower.sh` | Lowers an input file stage by stage and keeps every intermediate file in `out/` (or `out/fused/` with `--fuse`). The input is either `rmsnorm.mlir` or a file with `rms.norm` from `../rms-dialect`, which is first lowered with `rms-opt`. |
-| `check.py` | Loads the shared library with ctypes, calls `_mlir_ciface_rmsnorm` and compares the result with `torch.ops.rmsnorm.rmsnorm`. |
-| `bench_cpu.py` | Single-thread CPU benchmark of both MLIR variants against `x.clone()`, the custom op and `F.rms_norm`. |
+| `lower.sh` | Lowers a file with `rms.norm` stage by stage and keeps every intermediate file in `out/` (or `out/fused/` with `--fuse`, or any folder with `--out`). |
+| `torch_op.py` | `torch.ops.mlir.rmsnorm`: fills shape, dtype and eps into an `rms.norm` template, compiles it once with `lower.sh`, caches the library in `out/cache/` and calls it through ctypes. |
+| `check.py` | Calls a library from a manual `lower.sh` run and compares the result with `torch.ops.rmsnorm.rmsnorm`. |
 
 ## Usage
 
-Needs `mlir-opt` and `mlir-translate` on `PATH`, plus LLVM's `opt` and `clang`. Run the Python scripts from the project venv, with the `rmsnorm` package installed.
+Needs `mlir-opt` and `mlir-translate` on `PATH`, plus LLVM's `opt` and `clang`, and the dialect built (see below). Run the Python scripts from the project venv, with the `rmsnorm` package installed.
 
 ```bash
-./lower.sh rmsnorm.mlir                     # plain lowering, out/
-./lower.sh --fuse rmsnorm.mlir              # tiled and fused, out/fused/
-./lower.sh --fuse ../rms-dialect/test/norm.mlir   # from rms.norm
-python check.py out/librmsnorm.dylib
+./lower.sh ../rms-dialect/test/norm.mlir           # plain lowering, out/
+./lower.sh --fuse ../rms-dialect/test/norm.mlir    # tiled and fused, out/fused/
 python check.py out/fused/librmsnorm.dylib
-python bench_cpu.py
 ```
+
+From PyTorch, every new shape and dtype is compiled on the first call:
+
+```python
+import torch_op
+y = torch.ops.mlir.rmsnorm(x, w, 1e-6)
+```
+
+The forward tests in `tests/test_cpu.py` run on both the C++ op and this op, and `bench/bench.py` measures it on the CPU.
 
 ## Custom dialect: rms.norm
 
-`../rms-dialect` is a small MLIR dialect with one op, `rms.norm`, and a pass `--rms-to-linalg` that lowers it to the two tagged generics from `rmsnorm.mlir`. `lower.sh` runs this pass first when the input contains `rms.norm`.
+`../rms-dialect` is a small MLIR dialect with one op, `rms.norm`, and a pass `--rms-to-linalg`. `lower.sh` runs this pass first.
 
 ```mlir
 %y = rms.norm %x, %w {eps = 1.0e-6 : f32} : tensor<8192x4096xf32>, tensor<4096xf32> -> tensor<8192x4096xf32>
@@ -48,25 +54,26 @@ Only static shapes for now.
 
 | Output | Pass(es) | What changes |
 |---|---|---|
+| `00_linalg.mlir` | `rms-opt --rms-to-linalg` | `rms.norm` becomes the two tagged generics. f16 and bf16 are computed in f32. |
 | `00_fused.mlir` | `--transform-interpreter` with `fuse.mlir` (only with `--fuse`) | Both generics now sit inside one `scf.forall` over rows. Each iteration works on 1-row slices. The row sum is an `scf.for` in steps of 32 over `vector<1x32xf32>` partial sums, followed by one `vector.multi_reduction`. |
-| `01_bufferized.mlir` | `--one-shot-bufferize`, `--promote-buffers-to-stack` | Tensors become memrefs (buffers). Small temporaries move from `malloc` to the stack. |
+| `01_bufferized.mlir` | `--eliminate-empty-tensors`, `--one-shot-bufferize`, `--promote-buffers-to-stack` | Tensors become memrefs (buffers). A result that goes into a destination argument is written there directly. Small temporaries move from `malloc` to the stack. |
 | `02_loops.mlir` | `--scf-forall-to-for`, `--convert-linalg-to-loops`, `--lower-vector-multi-reduction` | Every remaining `linalg.generic` becomes nested `scf.for` loops with explicit loads and stores. The combine of the partial sums becomes one horizontal `vector.reduction`. |
 | `03_cf.mlir` | `--convert-vector-to-scf`, `--convert-scf-to-cf` | Structured loops become blocks and branches. |
 | `04_llvm.mlir` | `--convert-*-to-llvm`, `--finalize-memref-to-llvm`, ... | Everything is in the LLVM dialect; memrefs are descriptor structs. |
 | `05_rmsnorm.ll` | `mlir-translate --mlir-to-llvmir` | Real LLVM IR, outside MLIR. |
-| `06_rmsnorm_O2.ll` | `opt -O2` with the host target triple | LLVM's own optimizations, including the loop vectorizer (`<4 x float>` NEON). |
-| `librmsnorm.dylib` | `clang -shared -O2` | Machine code that `check.py` calls. |
+| `06_rmsnorm_O2.ll` | `opt -O2` with the host target triple | LLVM's own optimizations, including the loop vectorizer (SIMD width depends on the target, e.g. `<4 x float>` on ARM NEON). |
+| `librmsnorm.dylib` | `clang -shared -O2` | Machine code that `torch_op.py` or `check.py` calls. |
 
 ## Results
 
-One thread, shape `(8192, 4096)` float32, median of 10 runs:
+Forward on the CPU with `bench/bench.py`, shape `(8192, 4096)` float32. The MLIR code runs on one thread.
 
 | Variant | Time |
 |---|---|
-| `x.clone()` (memory ceiling: read once, write once) | 3.35 ms |
-| MLIR fused            | 4.72 ms |
-| `F.rms_norm`          | 12.55 ms |
-| MLIR plain            | 34.72 ms |
+| `x.clone()` (memory ceiling: read once, write once) | 3.26 ms |
+| `torch.ops.mlir.rmsnorm` (fused) | 4.46 ms |
+| `F.rms_norm`          | 12.29 ms |
+| MLIR, not fused       | 34.01 ms |
 
 ## Findings
 
