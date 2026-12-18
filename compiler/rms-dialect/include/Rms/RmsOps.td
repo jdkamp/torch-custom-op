@@ -36,4 +36,32 @@ def Rms_NormOp: Rms_Op<"norm", [Pure]> {
     }];
 }
 
+def Rms_NormGradOp: Rms_Op<"norm_grad", [Pure]> {
+  let summary = "Gradient of rms.norm with respect to x and w.";
+  let description = [{
+    `g`is the gradient of the loss with respect to the output of `rms.norm`.
+    With  `r = rsqrt(mean(x^2, last_dim) + eps)` and n elements per row.
+    
+    dot    =  sum(g * w * x, dim last_dim)
+    grad_x = r * g * w - x * dot * r^3 / n
+    grad_w = sum(g * x * r, all dimensions except last)
+  }];
+
+  let arguments = (ins RankedTensorOf<[AnyFloat]>:$g,
+                       RankedTensorOf<[AnyFloat]>:$x,
+                       RankedTensorOf<[AnyFloat]>:$w,
+                       F32Attr:$eps);
+  let results = (outs RankedTensorOf<[AnyFloat]>:$grad_x, 
+                      RankedTensorOf<[AnyFloat]>:$grad_w);
+  
+  let hasVerifier = 1;
+
+  // %gx, %gw = rms.norm_grad %g, %x, %w {eps = 1.0e-6 : f32}
+  //     : tensor<..>, tensor<..>, tensor<..> -> tensor<..>, tensor<..>
+  let assemblyFormat = [{
+    $g `,` $x `,` $w attr-dict `:` type($g) `,` type($x) `,` type($w)
+    `->` type($grad_x) `,` type($grad_w)
+  }];
+}
+
 #endif // RMS_OPS

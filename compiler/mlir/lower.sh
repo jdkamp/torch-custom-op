@@ -1,11 +1,11 @@
 #!/bin/bash
 # Lower an RMSNorm stage by stage and keep every intermediate result.
 #   ./lower.sh [--fuse] [--out DIR] input.mlir
-#   --fuse       apply fuse.mlir first (tile rows + fuse), results in out/fused/
-#                instead of out/
+#   --fuse       apply fuse.mlir first (tile rows + fuse), or fuse_grad.mlir for
+#                rms.norm_grad, results in out/fused/ instead of out/
 #   --out DIR    write all results to DIR instead
-#   input.mlir   a function with rms.norm from ../rms-dialect, such as
-#                ../rms-dialect/test/norm.mlir (lowered first with rms-opt)
+#   input.mlir   a function with rms.norm or rms.norm_grad from ../rms-dialect,
+#                such as ../rms-dialect/test/norm.mlir (lowered first with rms-opt)
 set -e
 
 fuse=0
@@ -37,7 +37,8 @@ mkdir -p "$dir"
 
 # Our own dialect: rms.norm becomes two linalg.generic ops, a per-row sum of
 # squares and an elementwise normalize, tagged with rms.part for fuse.mlir (see
-# ../rms-dialect). Skipped if the input is already in linalg.
+# ../rms-dialect). rms.norm_grad is lowered the same way, for fuse_grad.mlir.
+# Skipped if the input is already in linalg.
 RMS_OPT=${RMS_OPT:-../rms-dialect/build/rms-opt/rms-opt}
 if grep -q "rms\.norm" "$input"; then
     "$RMS_OPT" "$input" --rms-to-linalg -o "$dir/00_linalg.mlir"
@@ -45,9 +46,14 @@ if grep -q "rms\.norm" "$input"; then
 fi
 
 if [[ $fuse == 1 ]]; then
-    # Tile into rows and pull sumsq into the row loop (see fuse.mlir).
+    # Tile into rows and pull the row sums into the row loop. The backward has
+    # its own script; its ops are recognized by the "grads" tag.
+    script=fuse.mlir
+    if grep -q 'rms\.part = "grads"' "$input"; then
+        script=fuse_grad.mlir
+    fi
     mlir-opt "$input" \
-        --transform-preload-library="transform-library-paths=fuse.mlir" \
+        --transform-preload-library="transform-library-paths=$script" \
         --transform-interpreter --canonicalize -o "$dir/00_fused.mlir"
     input="$dir/00_fused.mlir"
 fi
@@ -83,7 +89,7 @@ mlir-opt "$dir/02_loops.mlir" \
 mlir-opt "$dir/03_cf.mlir" \
     --convert-vector-to-llvm --convert-math-to-llvm --expand-strided-metadata --lower-affine \
     --convert-arith-to-llvm --finalize-memref-to-llvm --convert-func-to-llvm \
-    --convert-cf-to-llvm --reconcile-unrealized-casts -o "$dir/04_llvm.mlir"
+    --convert-cf-to-llvm --convert-ub-to-llvm --reconcile-unrealized-casts -o "$dir/04_llvm.mlir"
 
 # Leave MLIR: real LLVM IR.
 mlir-translate --mlir-to-llvmir "$dir/04_llvm.mlir" -o "$dir/05_rmsnorm.ll"

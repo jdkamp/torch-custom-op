@@ -21,32 +21,56 @@ void RmsDialect::initialize() {
       >();
 }
 
-// Checks the shapes: w has one element per column of x, and y has the type of
-// x. Dynamic sizes (?) are only known at runtime, so they are not compared
-// here.
-LogicalResult NormOp::verify() {
-  RankedTensorType xType = getX().getType();
-  RankedTensorType wType = getW().getType();
-  RankedTensorType yType = getY().getType();
-
+// Checks shared by both ops: w has one element per column of x and the same
+// element type. Dynamic sizes (?) are only known at runtime, so they are not
+// compared here.
+static LogicalResult verifyInputs(Operation *op, RankedTensorType xType,
+                                  RankedTensorType wType) {
   if (xType.getRank() < 1)
-    return emitOpError("x must have at least one dimension");
+    return op->emitOpError("x must have at least one dimension");
   if (wType.getRank() != 1)
-    return emitOpError("w must be 1-D, but has rank ") << wType.getRank();
+    return op->emitOpError("w must be 1-D, but has rank ") << wType.getRank();
   if (wType.getElementType() != xType.getElementType())
-    return emitOpError("w has element type ")
+    return op->emitOpError("w has element type ")
            << wType.getElementType() << ", but x has "
            << xType.getElementType();
 
   int64_t n = xType.getShape().back();
   int64_t wSize = wType.getDimSize(0);
   if (!ShapedType::isDynamic(n) && !ShapedType::isDynamic(wSize) && wSize != n)
-    return emitOpError("w has ")
+    return op->emitOpError("w has ")
            << wSize << " elements, but rows of x have " << n;
 
+  return success();
+}
+
+// y has the type of x.
+LogicalResult NormOp::verify() {
+  RankedTensorType xType = getX().getType();
+  RankedTensorType yType = getY().getType();
+
+  if (failed(verifyInputs(*this, xType, getW().getType())))
+    return failure();
   if (yType != xType)
     return emitOpError("result type ")
            << yType << " must match x type " << xType;
+
+  return success();
+}
+
+// g and grad_x have the type of x, grad_w has the type of w.
+LogicalResult NormGradOp::verify() {
+  RankedTensorType xType = getX().getType();
+  RankedTensorType wType = getW().getType();
+
+  if (failed(verifyInputs(*this, xType, wType)))
+    return failure();
+  if (getG().getType() != xType)
+    return emitOpError("g type must have same shape and element type as x");
+  if (getGradX().getType() != xType)
+    return emitOpError("grad_x type must have same shape and element type as x");
+  if (getGradW().getType() != wType)
+    return emitOpError("grad_w type must have same shape and element type as w");
 
   return success();
 }
