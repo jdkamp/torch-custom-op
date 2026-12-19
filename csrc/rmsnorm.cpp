@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <tuple>
+#include <type_traits>
 
 // Makes the .so importable as rmsnorm._C. The module itself is empty.
 extern "C" {
@@ -15,59 +16,79 @@ PyObject* PyInit__C(void) {
 }
 }
 
-// With inv = 1/rms and xhat = x * inv, per row:
-//   grad_x = inv * (w*g - xhat * mean(w*g*xhat))
-//   grad_w = sum over rows of g*xhat
+// The compiler must not reorder float additions, so it cannot vectorize a plain
+// running sum. With this many independent partial sums it can.
+static constexpr int64_t kLanes = 32;
+
+// The type the math is done in: f32 for half types and f32, f64 for f64.
 template <typename T>
-void rmsnorm_bwd(const T* g, const T* x, const T* w, T* gx, double* gw, int64_t rows, int64_t n, double eps) {
-    for (int64_t r = 0; r < rows; r++) {
-        const T* gr = g + r * n;
-        const T* xr = x + r * n;
-        T* gxr = gx + r * n;
+using acc_t = std::conditional_t<std::is_same_v<T, double>, double, float>;
 
-        // Pass 1: recompute rms for this row.
-        double sum_sq = 0.0;
-        for (int64_t j = 0; j < n; j++) {
-            sum_sq += static_cast<double>(xr[j]) * xr[j];
-        }
-        const double inv = 1.0 / std::sqrt(sum_sq / n + eps);
-
-        // Pass 2: grad_weight accumulation and the coupling term. rms depends
-        // on every x in the row, so each grad_x[j] needs this row-wide sum.
-        double dot = 0.0;
-        for (int64_t j = 0; j < n; j++) {
-            const double xhat = static_cast<double>(xr[j]) * inv;
-            dot += static_cast<double>(w[j]) * gr[j] * xhat;
-            gw[j] += static_cast<double>(gr[j]) * xhat;
-        }
-
-        // Pass 3: grad_x.
-        for (int64_t j = 0; j < n; j++) {
-            const double xhat = static_cast<double>(xr[j]) * inv;
-            gxr[j] = static_cast<T>(inv * (static_cast<double>(w[j]) * gr[j] - xhat * dot / n));
+// Adds up f(j) for j in [0, n).
+template <typename A, typename F>
+inline A sum(int64_t n, F f) {
+    A part[kLanes] = {};
+    int64_t j = 0;
+    // Full blocks: element k of each block goes to partial sum k.
+    for (; j + kLanes <= n; j += kLanes) {
+        for (int64_t k = 0; k < kLanes; k++) {
+            part[k] += f(j + k);
         }
     }
+    A total = 0;
+    // The rest: the last n % kLanes elements, which do not fill a block.
+    for (; j < n; j++) {
+        total += f(j);
+    }
+    // Combine the partial sums.
+    for (int64_t k = 0; k < kLanes; k++) {
+        total += part[k];
+    }
+    return total;
 }
 
 // y = w * x / sqrt(mean(x^2) + eps), normalized over the last dimension.
 template <typename T>
-void rmsnorm_fwd(const T* x, const T* w, T* y, int64_t rows, int64_t n, double eps) {
+void rmsnorm_fwd(const T* x, const T* w, T* __restrict y, int64_t rows, int64_t n, double eps) {
+    using A = acc_t<T>;
     for (int64_t r = 0; r < rows; r++) {
         const T* xr = x + r * n;
-        T* yr = y + r * n;
+        T* __restrict yr = y + r * n;   // The outputs never overlap the inputs
 
-        double sum_sq = 0.0;
-        for (int64_t j = 0; j < n; j++) {
-            sum_sq += static_cast<double>(xr[j]) * xr[j];
-        }
-        const double inv_rms = 1.0 / std::sqrt(sum_sq / n + eps);
+        const A sum_sq = sum<A>(n, [&](int64_t j) { return A(xr[j]) * A(xr[j]); });
+        const A inv = A(1) / std::sqrt(sum_sq / A(n) + A(eps));
 
         for (int64_t j = 0; j < n; j++) {
-            yr[j] = static_cast<T>(static_cast<double>(w[j]) * xr[j] * inv_rms);
+            yr[j] = static_cast<T>(A(xr[j]) * inv * A(w[j]));
         }
     }
 }
 
+// Per row, with inv = 1/rms:
+//   grad_x = inv * g * w - x * dot * inv^3 / n, where dot = sum(g * w * x)
+//   grad_w = sum over rows of inv * g * x, in double to not lose precision
+template <typename T>
+void rmsnorm_bwd(const T* g, const T* x, const T* w, T* __restrict gx, double* __restrict gw,
+                 int64_t rows, int64_t n, double eps) {
+    using A = acc_t<T>;
+    for (int64_t r = 0; r < rows; r++) {
+        const T* gr = g + r * n;
+        const T* xr = x + r * n;
+        T* __restrict gxr = gx + r * n; // The outputs never overlap the inputs
+
+        const A sum_sq = sum<A>(n, [&](int64_t j) { return A(xr[j]) * A(xr[j]); });
+        const A dot = sum<A>(n, [&](int64_t j) { return A(gr[j]) * A(w[j]) * A(xr[j]); });
+        const A inv = A(1) / std::sqrt(sum_sq / A(n) + A(eps));
+        const A c = dot * inv * inv * inv / A(n);
+
+        for (int64_t j = 0; j < n; j++) {
+            const A xj = A(xr[j]);
+            const A ig = inv * A(gr[j]);
+            gxr[j] = static_cast<T>(ig * A(w[j]) - xj * c);
+            gw[j] += static_cast<double>(ig * xj);
+        }
+    }
+}
 
 at::Tensor rmsnorm_cpu(const at::Tensor& x, const at::Tensor& weight, double eps) {
     TORCH_CHECK(x.device().is_cpu(), "rmsnorm: expected x on CPU, got ", x.device());
