@@ -13,8 +13,8 @@ op = torch.ops.rmsnorm.rmsnorm
 op_backward = torch.ops.rmsnorm.rmsnorm_backward
 EPS = 1e-6
 
-# The same forward op compiled with MLIR (compiler/mlir/torch_op.py). Its tests
-# are skipped if the rms dialect is not built or the MLIR tools are missing.
+# The same ops compiled with MLIR (compiler/mlir/torch_op.py). Their tests are
+# skipped if the rms dialect is not built or the MLIR tools are missing.
 ROOT = Path(__file__).resolve().parents[1]
 HAS_MLIR = (ROOT / "compiler/rms-dialect/build/rms-opt/rms-opt").exists() and bool(
     shutil.which("mlir-opt")
@@ -24,17 +24,23 @@ if HAS_MLIR:
     import torch_op  # noqa: F401
 
 
-@pytest.fixture(
-    params=[
-        "cpp",
-        pytest.param("mlir", marks=pytest.mark.skipif(not HAS_MLIR, reason="MLIR not built")),
-    ]
-)
+BACKENDS = [
+    "cpp",
+    pytest.param("mlir", marks=pytest.mark.skipif(not HAS_MLIR, reason="MLIR not built")),
+]
+
+
+@pytest.fixture(params=BACKENDS)
 def forward_op(request):
     """Ops that implement the forward pass: the C++ op and the MLIR-compiled one."""
-    if request.param == "mlir":
-        return torch.ops.mlir.rmsnorm
-    return op
+    return torch.ops.mlir.rmsnorm if request.param == "mlir" else op
+
+
+@pytest.fixture(params=BACKENDS)
+def backward_op(request):
+    """Ops that implement the backward pass: the C++ op and the MLIR-compiled one."""
+    return torch.ops.mlir.rmsnorm_backward if request.param == "mlir" else op_backward
+
 
 SHAPES = [(8,), (4, 16), (3, 5, 512), (2, 4096), (0, 8), (3, 0)]
 DTYPES = [torch.float32, torch.float64]
@@ -87,7 +93,7 @@ def test_invalid_inputs(x, w, match):
 # The many-rows shape checks that grad_weight is summed without precision loss.
 @pytest.mark.parametrize("dtype", DTYPES + HALF_DTYPES)
 @pytest.mark.parametrize("shape", SHAPES + [(256, 64)])
-def test_backward_matches_reference(shape, dtype):
+def test_backward_matches_reference(backward_op, shape, dtype):
     g = torch.randn(shape, dtype=dtype)
     x = torch.randn(shape, dtype=dtype)
     w = torch.randn(shape[-1], dtype=dtype)
@@ -97,7 +103,7 @@ def test_backward_matches_reference(shape, dtype):
     w64 = w.double().requires_grad_()
     F.rms_norm(x64, (shape[-1],), w64, EPS).backward(g.double())
 
-    gx, gw = op_backward(g, x, w, EPS)
+    gx, gw = backward_op(g, x, w, EPS)
     torch.testing.assert_close(gx, x64.grad.to(dtype))
     torch.testing.assert_close(gw, w64.grad.to(dtype))
 
@@ -131,11 +137,11 @@ def test_opcheck_forward(forward_op, shape, dtype, requires_grad):
 
 @pytest.mark.parametrize("dtype", DTYPES + HALF_DTYPES)
 @pytest.mark.parametrize("shape", [(8,), (3, 8), (2, 4, 16)])
-def test_opcheck_backward(shape, dtype):
+def test_opcheck_backward(backward_op, shape, dtype):
     g = torch.randn(shape, dtype=dtype)
     x = torch.randn(shape, dtype=dtype)
     w = torch.randn(shape[-1], dtype=dtype)
-    torch.library.opcheck(op_backward.default, (g, x, w, EPS))
+    torch.library.opcheck(backward_op.default, (g, x, w, EPS))
 
 
 # torch.compile

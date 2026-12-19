@@ -8,7 +8,7 @@ import torch.utils.benchmark as benchmark
 
 import rmsnorm  # noqa: F401
 
-# The same forward op compiled with MLIR (compiler/mlir/torch_op.py), CPU only.
+# The same ops compiled with MLIR (compiler/mlir/torch_op.py), CPU only.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "compiler" / "mlir"))
 try:
     import torch_op
@@ -41,8 +41,8 @@ def bench_forward(device, rows, n, dtype):
         "F.rms_norm": lambda: F.rms_norm(x, (n,), w, EPS),
         "torch.compile(naive)": lambda: compiled_naive(x, w),
     }
-    # Forward only; the warm-up call in measure() compiles it. "not fused"
-    # skips fuse.mlir and shows what tiling, fusion and partial sums bring.
+    # The warm-up call in measure() compiles the MLIR op. "not fused" skips
+    # fuse.mlir and shows what tiling, fusion and partial sums bring.
     if device == "cpu" and HAS_MLIR:
         variants["mlir op"] = lambda: torch.ops.mlir.rmsnorm(x, w, EPS)
         variants["mlir op, not fused"] = lambda: torch_op.run(x, w, EPS, fuse=False)
@@ -65,6 +65,8 @@ def bench_backward(device, rows, n, dtype):
         "F.rms_norm": lambda x, w: F.rms_norm(x, (n,), w, EPS),
         "torch.compile(naive)": compiled_naive,
     }
+    if device == "cpu" and HAS_MLIR:
+        forwards["mlir op"] = lambda x, w: torch.ops.mlir.rmsnorm(x, w, EPS)
 
     print("forward + backward")
     for label, forward in forwards.items():
