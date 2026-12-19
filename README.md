@@ -27,7 +27,7 @@ y = torch.ops.rmsnorm.rmsnorm(x, weight, 1e-6)
 - The kernels fall back to 256 threads per row, reading the row from memory in each pass, if the row is longer than 8192 elements, the block is too large for the kernel's register usage, `n` is not a multiple of the vector width (16 bytes), or a tensor is not 16-byte aligned.
 - Autograd is registered with `register_autograd`. The backward is its own dispatcher op, so `torch.compile` can trace it.
 - Both ops have fake kernels. `opcheck` passes for both.
-- Supported dtypes are float32, float64, float16 and bfloat16. For float16 and bfloat16 the kernels load and store in the input dtype but compute in higher precision (float32 on CUDA, float64 on CPU).
+- Supported dtypes are float32, float64, float16 and bfloat16. For float16 and bfloat16 the kernels load and store in the input dtype but compute in float32.
 
 ## Benchmark
 
@@ -104,4 +104,4 @@ python -m pytest tests
 
 ## RMSNorm in MLIR
 
-The same forward pass as an op in a small custom MLIR dialect (`rms.norm`), lowered through `linalg` to CPU code with MLIR/LLVM, with and without row fusion via the transform dialect, and callable from PyTorch as `torch.ops.mlir.rmsnorm`. See [compiler/mlir/README.md](compiler/mlir/README.md).
+The same forward and backward pass as ops in a small custom MLIR dialect (`rms.norm`, `rms.norm_grad`), lowered through `linalg` to CPU code with MLIR/LLVM, with and without row fusion via the transform dialect, and callable from PyTorch as `torch.ops.mlir.rmsnorm`. See [compiler/mlir/README.md](compiler/mlir/README.md).
