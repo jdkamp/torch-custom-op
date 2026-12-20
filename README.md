@@ -1,5 +1,8 @@
 # torch-custom-op
 
+[![tests](https://github.com/jdkamp/torch-custom-op/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/jdkamp/torch-custom-op/actions/workflows/tests.yml)
+[![cuda-build](https://github.com/jdkamp/torch-custom-op/actions/workflows/cuda-build.yml/badge.svg?branch=main)](https://github.com/jdkamp/torch-custom-op/actions/workflows/cuda-build.yml)
+
 Fused RMSNorm as a PyTorch custom operator: CPU and CUDA kernels registered with the dispatcher, a backward that is its own dispatcher op, fake kernels for tracing, and full `torch.compile` support with no graph breaks.
 
 The operator is deliberately chosen to be simple. The goal of this project is integrating a custom op into PyTorch correctly, so that autograd, `opcheck` and `torch.compile` work with it.
