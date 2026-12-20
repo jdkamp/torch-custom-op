@@ -1,0 +1,39 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # Apple Silicon, like the Homebrew default paths in compiler/mlir/lower.sh.
+  # The runner has no GPU, so tests/test_cuda.py is skipped.
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: |
+          brew install llvm ninja
+          pip install torch numpy setuptools pytest lit
+
+      - name: Build the C++ op
+        run: pip install -e . --no-build-isolation
+
+      - name: Build and test the dialect
+        run: |
+          cmake -G Ninja -S compiler/rms-dialect -B compiler/rms-dialect/build -DMLIR_DIR="$(brew --prefix llvm)/lib/cmake/mlir"
+          ninja -C compiler/rms-dialect/build check-rms
+
+      - name: Run the tests
+        run: |
+          export PATH="$PATH:$(brew --prefix llvm)/bin"
+          which mlir-opt  # without it, the MLIR tests would be skipped
+          python -m pytest tests -rs
