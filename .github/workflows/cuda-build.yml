@@ -1,0 +1,51 @@
+name: cuda-build
+
+# Only compiles the CUDA kernels: nvcc needs no GPU, running them does. The
+# CUDA image is large, so this only runs when the C++/CUDA code changes.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "csrc/**"
+      - "setup.py"
+      - ".github/workflows/cuda-build.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cuda-build:
+    runs-on: ubuntu-latest
+    container: nvidia/cuda:12.6.3-devel-ubuntu24.04
+    env:
+      CUDA_HOME: /usr/local/cuda
+      # Without a GPU, PyTorch cannot detect the architecture to compile for.
+      TORCH_CUDA_ARCH_LIST: "8.0"
+    steps:
+      - uses: actions/checkout@v6
+
+      # Uses the Python of the image: the one from actions/setup-python expects
+      # paths that do not exist inside a container. The CUDA version of PyTorch
+      # must match the one of the image.
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y python3-dev python3-venv
+          python3 -m venv venv
+          venv/bin/pip install torch --index-url https://download.pytorch.org/whl/cu126
+          venv/bin/pip install numpy setuptools
+
+      - name: Build the C++ and CUDA ops
+        run: venv/bin/pip install -e . --no-build-isolation
+
+      # setup.py silently builds only the CPU ops if it does not find CUDA.
+      - name: Check that the CUDA kernels are registered
+        run: |
+          venv/bin/python -c "
+          import torch, rmsnorm
+          for op in ['rmsnorm', 'rmsnorm_backward']:
+              assert torch._C._dispatch_has_kernel_for_dispatch_key(f'rmsnorm::{op}', 'CUDA'), op
+          "
